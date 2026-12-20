@@ -7,13 +7,22 @@ import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.ItemEnchantmentsComponent;
+import net.minecraft.enchantment.Enchantment;
+import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.block.entity.BarrelBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.block.entity.ChestBlockEntity;
 import net.minecraft.block.entity.EnderChestBlockEntity;
 import net.minecraft.block.entity.ShulkerBoxBlockEntity;
+import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.widget.SliderWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.BufferBuilder;
 import net.minecraft.client.render.BufferRenderer;
@@ -92,23 +101,40 @@ public class ItemEspClient implements ClientModInitializer {
     private static int filterMode = 0;          // Alt + C
     private static boolean showChests = true;   // Alt + V
     private static boolean showOutline = true;  // Alt + B
+    private static boolean showEnchants = true; // menuden acilir/kapanir
     private static int maxDistance = 64;        // Alt + Yukari/Asagi ok
     private static int boxAlpha = 18;           // kutu dolgu yogunlugu % (Alt + Sol/Sag ok)
 
     private static final String[] FILTER_NAMES = {
             "KAPALI (hepsi gorunur)", "SADECE DEGERLILER", "COP ESYALARI GIZLE"};
 
-    private static final boolean[] keyDown = new boolean[11];
-    private static KeyBinding toggleKey; // yedek aç/kapat tusu (F8, Kontroller menusunden degisir)
+    // ---- TUS ATAMALARI (hepsi Alt + tus). -1 = atanmamis. Menuden degistirilir.
+    private static final String[] KEY_IDS = {
+            "toggle", "names", "tracers", "filter", "chests", "outline",
+            "rangeUp", "rangeDown", "reload", "alphaDown", "alphaUp"};
+    private static final String[] ACTION_NAMES = {
+            "Ac/Kapat", "Isimler", "Tracer", "Filtre", "Sandik", "Cerceve",
+            "Menzil +", "Menzil -", "Yenile", "Yogunluk -", "Yogunluk +"};
+    // Turkce klavyede "-" tusu GLFW_KEY_SLASH konumundadir
+    private static final int[] KEY_DEFAULT = {
+            GLFW.GLFW_KEY_SLASH, GLFW.GLFW_KEY_Z, GLFW.GLFW_KEY_X, GLFW.GLFW_KEY_C,
+            GLFW.GLFW_KEY_V, GLFW.GLFW_KEY_B, GLFW.GLFW_KEY_UP, GLFW.GLFW_KEY_DOWN,
+            GLFW.GLFW_KEY_R, GLFW.GLFW_KEY_LEFT, GLFW.GLFW_KEY_RIGHT};
+    private static final int[] keyCodes = KEY_DEFAULT.clone();
 
-    private record Label(Text text, int color, float dx, float dy, float dz, float dist) {}
+    private static final boolean[] keyDown = new boolean[11];
+    private static KeyBinding menuKey;   // mod menusunu acar (Sag Shift, Kontroller menusunden degisir)
+
+    private static final int ENCH_COLOR = 0xFFD28CFF; // buyu yazisi rengi
+
+    private record Label(Text text, List<Text> extra, int color, float dx, float dy, float dz, float dist) {}
 
     @Override
     public void onInitializeClient() {
         loadConfig();
         loadItems();
-        toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.itemesp.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F8, "category.itemesp"));
+        menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.itemesp.menu", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, "category.itemesp"));
         ClientTickEvents.END_CLIENT_TICK.register(ItemEspClient::handleKeys);
         WorldRenderEvents.LAST.register(ItemEspClient::render);
     }
@@ -136,11 +162,15 @@ public class ItemEspClient implements ClientModInitializer {
         showTracers = Boolean.parseBoolean(p.getProperty("showTracers", "true"));
         showChests = Boolean.parseBoolean(p.getProperty("showChests", "true"));
         showOutline = Boolean.parseBoolean(p.getProperty("showOutline", "true"));
+        showEnchants = Boolean.parseBoolean(p.getProperty("showEnchants", "true"));
         filterMode = clamp(parseInt(p.getProperty("filterMode"), 0), 0, 2);
         maxDistance = clamp(parseInt(p.getProperty("maxDistance"), 64), 16, 128);
         boxAlpha = clamp(parseInt(p.getProperty("boxAlpha"), 18), 0, 100);
         for (int i = 0; i < COLOR_KEYS.length; i++) {
             colors[i] = parseHex(p.getProperty("color." + COLOR_KEYS[i]), COLOR_DEFAULT[i]);
+        }
+        for (int i = 0; i < KEY_IDS.length; i++) {
+            keyCodes[i] = parseInt(p.getProperty("key." + KEY_IDS[i]), KEY_DEFAULT[i]);
         }
         saveConfig(); // eksik anahtarlar dosyaya yazilsin
     }
@@ -152,11 +182,15 @@ public class ItemEspClient implements ClientModInitializer {
         p.setProperty("showTracers", String.valueOf(showTracers));
         p.setProperty("showChests", String.valueOf(showChests));
         p.setProperty("showOutline", String.valueOf(showOutline));
+        p.setProperty("showEnchants", String.valueOf(showEnchants));
         p.setProperty("filterMode", String.valueOf(filterMode));
         p.setProperty("maxDistance", String.valueOf(maxDistance));
         p.setProperty("boxAlpha", String.valueOf(boxAlpha));
         for (int i = 0; i < COLOR_KEYS.length; i++) {
             p.setProperty("color." + COLOR_KEYS[i], String.format("%06X", colors[i] & 0xFFFFFF));
+        }
+        for (int i = 0; i < KEY_IDS.length; i++) {
+            p.setProperty("key." + KEY_IDS[i], String.valueOf(keyCodes[i]));
         }
         try (Writer w = Files.newBufferedWriter(configFile())) {
             p.store(w, "Item ESP ayarlari. Renkler RRGGBB hex (ornek FF8019). Oyunda Alt+R ile yeniden yuklenir.");
@@ -225,7 +259,9 @@ public class ItemEspClient implements ClientModInitializer {
     // ---------------------------------------------------------------- TUSLAR
     private static void handleKeys(MinecraftClient client) {
         if (client.getWindow() == null) return;
-        while (toggleKey.wasPressed()) toggle(0, client);
+        while (menuKey.wasPressed()) {
+            if (client.currentScreen == null) client.setScreen(new EspScreen());
+        }
         long w = client.getWindow().getHandle();
 
         boolean alt = InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_LEFT_ALT)
@@ -233,19 +269,14 @@ public class ItemEspClient implements ClientModInitializer {
         boolean can = alt && client.currentScreen == null;
 
         boolean[] now = new boolean[11];
-        // Turkce klavyede * = GLFW_KEY_MINUS konumundaki tus; numpad * da calisir
-        now[0] = can && (InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_MINUS)
-                || InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_KP_MULTIPLY));
-        now[1] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_Z);
-        now[2] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_X);
-        now[3] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_C);
-        now[4] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_V);
-        now[5] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_B);
-        now[6] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_UP);
-        now[7] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_DOWN);
-        now[8] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_R);
-        now[9] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_LEFT);
-        now[10] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_RIGHT);
+        for (int i = 0; i < now.length; i++) {
+            now[i] = can && keyCodes[i] > 0 && InputUtil.isKeyPressed(w, keyCodes[i]);
+        }
+        // Ac/Kapat varsayilan tuştayken ingilizce klavye "-" ve numpad "-" de calissin
+        if (can && keyCodes[0] == KEY_DEFAULT[0]) {
+            now[0] = now[0] || InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_MINUS)
+                    || InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_KP_SUBTRACT);
+        }
 
         for (int i = 0; i < now.length; i++) {
             if (now[i] && !keyDown[i]) toggle(i, client);
@@ -341,10 +372,11 @@ public class ItemEspClient implements ClientModInitializer {
                 Text name = Text.literal(important ? "[!] " : "").append(stack.getName());
                 if (stack.getCount() > 1) name = name.copy().append(Text.literal(" x" + stack.getCount()));
                 float dist = mc.player.distanceTo(item);
+                List<Text> extra = showEnchants ? enchantLines(stack) : List.of();
                 name = name.copy().append(Text.literal(" [" + (int) dist + "m]"));
                 int color = 0xFF000000
                         | ((int) (c[0] * 255) << 16) | ((int) (c[1] * 255) << 8) | (int) (c[2] * 255);
-                labels.add(new Label(name, color, cx, cy + 0.5f, cz, dist));
+                labels.add(new Label(name, extra, color, cx, cy + 0.5f, cz, dist));
             }
         }
 
@@ -373,6 +405,16 @@ public class ItemEspClient implements ClientModInitializer {
                         boxes.add(new float[]{x1, y1, z1, x2, y2, z2, col[0], col[1], col[2], boxAlpha / 100f});
                         if (showOutline) {
                             addOutline(lines, x1, y1, z1, x2, y2, z2, col[0], col[1], col[2], 1.0f);
+                        }
+                        if (showNames) {
+                            float cd = (float) Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+                            Text cn = Text.literal(be.getCachedState().getBlock().getName().getString()
+                                    + " [" + (int) cd + "m]");
+                            int cc = 0xFF000000 | ((int) (col[0] * 255) << 16)
+                                    | ((int) (col[1] * 255) << 8) | (int) (col[2] * 255);
+                            labels.add(new Label(cn, List.of(), cc,
+                                    (float) (bp.getX() + 0.5 - cam.x), (float) (bp.getY() + 1.3 - cam.y),
+                                    (float) (bp.getZ() + 0.5 - cam.z), cd));
                         }
                     }
                 }
@@ -426,9 +468,16 @@ public class ItemEspClient implements ClientModInitializer {
             matrices.multiply(camera.getRotation());
             matrices.scale(-s, -s, s);
             Matrix4f tm = matrices.peek().getPositionMatrix();
+            int total = lb.extra().size();
             float x = -tr.getWidth(lb.text()) / 2.0f;
-            tr.draw(lb.text(), x, 0, lb.color(), false, tm, consumers,
+            tr.draw(lb.text(), x, -10f * total, lb.color(), false, tm, consumers,
                     TextRenderer.TextLayerType.SEE_THROUGH, 0x66000000, 0xF000F0);
+            for (int k = 0; k < total; k++) {
+                Text line = lb.extra().get(k);
+                float ex = -tr.getWidth(line) / 2.0f;
+                tr.draw(line, ex, -10f * (total - 1 - k), ENCH_COLOR, false, tm, consumers,
+                        TextRenderer.TextLayerType.SEE_THROUGH, 0x66000000, 0xF000F0);
+            }
             matrices.pop();
         }
         if (consumers instanceof VertexConsumerProvider.Immediate imm) {
@@ -437,6 +486,20 @@ public class ItemEspClient implements ClientModInitializer {
     }
 
     // ---------------------------------------------------------------- YARDIMCILAR
+    private static List<Text> enchantLines(ItemStack stack) {
+        List<Text> out = new ArrayList<>();
+        addEnchants(out, stack.get(DataComponentTypes.ENCHANTMENTS));
+        addEnchants(out, stack.get(DataComponentTypes.STORED_ENCHANTMENTS)); // buyulu kitaplar
+        return out;
+    }
+
+    private static void addEnchants(List<Text> out, ItemEnchantmentsComponent comp) {
+        if (comp == null || comp.isEmpty()) return;
+        for (Object2IntMap.Entry<RegistryEntry<Enchantment>> e : comp.getEnchantmentEntries()) {
+            out.add(Text.literal(Enchantment.getName(e.getKey(), e.getIntValue()).getString()));
+        }
+    }
+
     private static float[] chestColor(BlockEntity be) {
         if (be instanceof EnderChestBlockEntity) return rgb(6);
         if (be instanceof ChestBlockEntity) return rgb(5);
@@ -496,5 +559,288 @@ public class ItemEspClient implements ClientModInitializer {
         b.vertex(m, bx, by, bz).color(r, g, bl, a);
         b.vertex(m, cx, cy, cz).color(r, g, bl, a);
         b.vertex(m, dx, dy, dz).color(r, g, bl, a);
+    }
+
+    // ---------------------------------------------------------------- MOD MENUSU (ADIM 1)
+    private static class EspScreen extends Screen {
+        private static final int BW = 150, BH = 20, GAP = 24;
+
+        EspScreen() {
+            super(Text.literal("Item ESP Ayarlari"));
+        }
+
+        @Override
+        protected void init() {
+            int left = this.width / 2 - BW - 4;
+            int right = this.width / 2 + 4;
+            int y = this.height / 2 - 80;
+
+            // sol sutun: ac/kapat dugmeleri
+            addToggle(left, y,           "Item ESP",    () -> enabled,      () -> enabled = !enabled);
+            addToggle(left, y + GAP,     "Isimler",     () -> showNames,    () -> showNames = !showNames);
+            addToggle(left, y + GAP * 2, "Tracer",      () -> showTracers,  () -> showTracers = !showTracers);
+            addToggle(left, y + GAP * 3, "Sandik ESP",  () -> showChests,   () -> showChests = !showChests);
+            addToggle(left, y + GAP * 4, "Cerceve",     () -> showOutline,  () -> showOutline = !showOutline);
+            addToggle(left, y + GAP * 5, "Buyuler",     () -> showEnchants, () -> showEnchants = !showEnchants);
+
+            // sag sutun: filtre + kaydiricilar
+            this.addDrawableChild(ButtonWidget.builder(
+                    Text.literal("Filtre: " + FILTER_NAMES[filterMode]), b -> {
+                        filterMode = (filterMode + 1) % 3;
+                        b.setMessage(Text.literal("Filtre: " + FILTER_NAMES[filterMode]));
+                    }).dimensions(right, y, BW, BH).build());
+
+            this.addDrawableChild(new SliderWidget(right, y + GAP, BW, BH,
+                    Text.literal("Menzil: " + maxDistance + " blok"), (maxDistance - 16) / 112.0) {
+                @Override
+                protected void updateMessage() {
+                    setMessage(Text.literal("Menzil: " + maxDistance + " blok"));
+                }
+
+                @Override
+                protected void applyValue() {
+                    maxDistance = clamp(16 + (int) Math.round(this.value * 112), 16, 128);
+                }
+            });
+
+            this.addDrawableChild(new SliderWidget(right, y + GAP * 2, BW, BH,
+                    Text.literal("Kutu yogunlugu: %" + boxAlpha), boxAlpha / 100.0) {
+                @Override
+                protected void updateMessage() {
+                    setMessage(Text.literal("Kutu yogunlugu: %" + boxAlpha));
+                }
+
+                @Override
+                protected void applyValue() {
+                    boxAlpha = clamp((int) Math.round(this.value * 100), 0, 100);
+                }
+            });
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Ayarlari yeniden yukle"), b -> {
+                loadConfig();
+                loadItems();
+                this.clearAndInit();
+            }).dimensions(right, y + GAP * 3, BW, BH).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Tus Atamalari..."), b ->
+                    this.client.setScreen(new KeysScreen(this))
+            ).dimensions(right, y + GAP * 4, BW, BH).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Renk Ayarlari..."), b ->
+                    this.client.setScreen(new ColorsScreen(this))
+            ).dimensions(right, y + GAP * 5, BW, BH).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Kapat"), b -> this.close())
+                    .dimensions(this.width / 2 - 75, y + GAP * 6, 150, BH).build());
+        }
+
+        private void addToggle(int x, int y, String label,
+                               java.util.function.BooleanSupplier get, Runnable flip) {
+            this.addDrawableChild(ButtonWidget.builder(Text.literal(label + ": " + onOff(get.getAsBoolean())), b -> {
+                flip.run();
+                b.setMessage(Text.literal(label + ": " + onOff(get.getAsBoolean())));
+            }).dimensions(x, y, BW, BH).build());
+        }
+
+        @Override
+        public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+            super.render(ctx, mouseX, mouseY, delta);
+            ctx.drawCenteredTextWithShadow(this.textRenderer, this.title,
+                    this.width / 2, this.height / 2 - 105, 0xFFFFFF);
+        }
+
+        @Override
+        public void removed() {
+            saveConfig(); // menuden cikinca ayarlar dosyaya yazilir
+        }
+
+        @Override
+        public boolean shouldPause() {
+            return false;
+        }
+    }
+
+    // ---------------------------------------------------------------- TUS ATAMA EKRANI (ADIM 2)
+    private static class KeysScreen extends Screen {
+        private static final int BW = 160, BH = 20, GAP = 24;
+        private final Screen parent;
+        private int listening = -1;
+        private final ButtonWidget[] btns = new ButtonWidget[KEY_IDS.length];
+
+        KeysScreen(Screen parent) {
+            super(Text.literal("Tus Atamalari"));
+            this.parent = parent;
+        }
+
+        private static String keyText(int code) {
+            if (code <= 0) return "YOK";
+            return "Alt + " + InputUtil.Type.KEYSYM.createFromCode(code).getLocalizedText().getString();
+        }
+
+        private Text label(int i) {
+            return Text.literal(ACTION_NAMES[i] + ": " + (listening == i ? "> tusa bas <" : keyText(keyCodes[i])));
+        }
+
+        private void refresh() {
+            for (int i = 0; i < btns.length; i++) btns[i].setMessage(label(i));
+        }
+
+        @Override
+        protected void init() {
+            int left = this.width / 2 - BW - 4;
+            int right = this.width / 2 + 4;
+            int top = this.height / 2 - 80;
+            for (int i = 0; i < btns.length; i++) {
+                final int idx = i;
+                int x = (i % 2 == 0) ? left : right;
+                int y = top + (i / 2) * GAP;
+                btns[i] = ButtonWidget.builder(label(i), b -> {
+                    listening = idx;
+                    refresh();
+                }).dimensions(x, y, BW, BH).build();
+                this.addDrawableChild(btns[i]);
+            }
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Geri"), b -> this.close())
+                    .dimensions(this.width / 2 - 75, top + GAP * 6 + 6, 150, BH).build());
+        }
+
+        @Override
+        public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+            if (listening >= 0) {
+                if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                    listening = -1;                       // iptal
+                } else if (keyCode == GLFW.GLFW_KEY_DELETE) {
+                    keyCodes[listening] = -1;             // atamayi sil
+                    listening = -1;
+                } else if (keyCode == GLFW.GLFW_KEY_LEFT_ALT || keyCode == GLFW.GLFW_KEY_RIGHT_ALT) {
+                    return true;                          // Alt zaten sabit tus, yoksay
+                } else {
+                    for (int j = 0; j < keyCodes.length; j++) {
+                        if (j != listening && keyCodes[j] == keyCode) keyCodes[j] = -1; // cakisma
+                    }
+                    keyCodes[listening] = keyCode;
+                    listening = -1;
+                }
+                refresh();
+                return true;
+            }
+            return super.keyPressed(keyCode, scanCode, modifiers);
+        }
+
+        @Override
+        public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+            super.render(ctx, mouseX, mouseY, delta);
+            ctx.drawCenteredTextWithShadow(this.textRenderer, this.title,
+                    this.width / 2, this.height / 2 - 105, 0xFFFFFF);
+            ctx.drawCenteredTextWithShadow(this.textRenderer,
+                    Text.literal("Dugmeye tikla, sonra tusa bas  |  ESC: iptal  |  DELETE: atamayi sil"),
+                    this.width / 2, this.height / 2 - 93, 0xAAAAAA);
+        }
+
+        @Override
+        public void close() {
+            this.client.setScreen(parent);
+        }
+
+        @Override
+        public void removed() {
+            saveConfig();
+        }
+    }
+
+    // ---------------------------------------------------------------- RENK AYAR EKRANI (ADIM 3)
+    private static class ColorsScreen extends Screen {
+        private static final String[] NAMES = {
+                "Degerli esya", "Siradan esya", "Uncommon", "Rare", "Epic",
+                "Sandik", "Ender sandik", "Varil", "Shulker"};
+        private static final int LW = 140, RW = 150, BH = 20, ROW = 20;
+        private final Screen parent;
+        private int sel = 0;
+
+        ColorsScreen(Screen parent) {
+            super(Text.literal("Renk Ayarlari"));
+            this.parent = parent;
+        }
+
+        private int left() { return this.width / 2 - LW - 10; }
+        private int right() { return this.width / 2 + 10; }
+        private int top() { return this.height / 2 - 85; }
+
+        private SliderWidget channelSlider(int x, int y, String name, int shift) {
+            int val = (colors[sel] >> shift) & 0xFF;
+            return new SliderWidget(x, y, RW, BH, Text.literal(name + ": " + val), val / 255.0) {
+                @Override
+                protected void updateMessage() {
+                    setMessage(Text.literal(name + ": " + ((colors[sel] >> shift) & 0xFF)));
+                }
+
+                @Override
+                protected void applyValue() {
+                    int v = clamp((int) Math.round(this.value * 255), 0, 255);
+                    colors[sel] = (colors[sel] & ~(0xFF << shift)) | (v << shift);
+                }
+            };
+        }
+
+        @Override
+        protected void init() {
+            int top = top();
+            for (int i = 0; i < NAMES.length; i++) {
+                final int idx = i;
+                String label = (i == sel ? "> " : "") + NAMES[i];
+                this.addDrawableChild(ButtonWidget.builder(Text.literal(label), b -> {
+                    sel = idx;
+                    this.clearAndInit();
+                }).dimensions(left(), top + i * ROW, LW, 18).build());
+            }
+
+            int x = right();
+            this.addDrawableChild(channelSlider(x, top, "Kirmizi", 16));
+            this.addDrawableChild(channelSlider(x, top + 22, "Yesil", 8));
+            this.addDrawableChild(channelSlider(x, top + 44, "Mavi", 0));
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Varsayilana don"), b -> {
+                colors[sel] = COLOR_DEFAULT[sel];
+                this.clearAndInit();
+            }).dimensions(x, top + 128, RW, BH).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Geri"), b -> this.close())
+                    .dimensions(x, top + 152, RW, BH).build());
+        }
+
+        @Override
+        public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+            super.render(ctx, mouseX, mouseY, delta);
+            int top = top();
+            ctx.drawCenteredTextWithShadow(this.textRenderer, this.title,
+                    this.width / 2, top - 22, 0xFFFFFF);
+
+            // sol listede her rengin yanina kucuk renk karesi
+            for (int i = 0; i < NAMES.length; i++) {
+                int bx = left() + 4, by = top + i * ROW + 3;
+                ctx.fill(bx, by, bx + 12, by + 12, 0xFF000000 | colors[i]);
+            }
+
+            // sagda buyuk onizleme + hex kodu
+            int x = right();
+            int py = top + 70;
+            ctx.fill(x - 1, py - 1, x + RW + 1, py + 31, 0xFFFFFFFF);
+            ctx.fill(x, py, x + RW, py + 30, 0xFF000000 | colors[sel]);
+            ctx.drawCenteredTextWithShadow(this.textRenderer,
+                    Text.literal(String.format("#%06X", colors[sel] & 0xFFFFFF)),
+                    x + RW / 2, py + 40, 0xFFFFFF);
+            ctx.drawCenteredTextWithShadow(this.textRenderer, Text.literal(NAMES[sel]),
+                    x + RW / 2, py + 52, 0xAAAAAA);
+        }
+
+        @Override
+        public void close() {
+            this.client.setScreen(parent);
+        }
+
+        @Override
+        public void removed() {
+            saveConfig();
+        }
     }
 }
