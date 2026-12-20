@@ -3,6 +3,7 @@ package com.example.itemesp;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -13,6 +14,7 @@ import net.minecraft.block.entity.EnderChestBlockEntity;
 import net.minecraft.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
+import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.BufferBuilder;
 import net.minecraft.client.render.BufferRenderer;
 import net.minecraft.client.render.Camera;
@@ -54,7 +56,6 @@ public class ItemEspClient implements ClientModInitializer {
 
     // =====================  SABIT AYARLAR  =====================
     private static final float BOX_HALF = 0.25f;       // kutu yaricapi
-    private static final float ALPHA = 0.40f;          // kutu seffafligi (0-1)
     private static final float NAME_SCALE = 0.025f;    // yazi boyutu
     private static final float LINE_WIDTH = 2.0f;      // cizgi kalinligi
     // ===========================================================
@@ -79,7 +80,7 @@ public class ItemEspClient implements ClientModInitializer {
     private static final String[] COLOR_KEYS = {
             "important", "common", "uncommon", "rare", "epic", "chest", "enderchest", "barrel", "shulker"};
     private static final int[] COLOR_DEFAULT = {
-            0xFF8019, 0xFFFFFF, 0xFFFF33, 0x33E6FF, 0xCC4DFF, 0xFFA633, 0x9940F2, 0xBF8040, 0xFF66CC};
+            0xFF7700, 0xAAAAAA, 0x55FF55, 0x4D94FF, 0xCC4DFF, 0xFFA633, 0x9940F2, 0xBF8040, 0xFF66CC};
     private static final int[] colors = COLOR_DEFAULT.clone();
 
     private static Set<Item> importantItems = new HashSet<>();
@@ -92,11 +93,13 @@ public class ItemEspClient implements ClientModInitializer {
     private static boolean showChests = true;   // Alt + V
     private static boolean showOutline = true;  // Alt + B
     private static int maxDistance = 64;        // Alt + Yukari/Asagi ok
+    private static int boxAlpha = 18;           // kutu dolgu yogunlugu % (Alt + Sol/Sag ok)
 
     private static final String[] FILTER_NAMES = {
             "KAPALI (hepsi gorunur)", "SADECE DEGERLILER", "COP ESYALARI GIZLE"};
 
-    private static final boolean[] keyDown = new boolean[9];
+    private static final boolean[] keyDown = new boolean[11];
+    private static KeyBinding toggleKey; // yedek aç/kapat tusu (F8, Kontroller menusunden degisir)
 
     private record Label(Text text, int color, float dx, float dy, float dz, float dist) {}
 
@@ -104,6 +107,8 @@ public class ItemEspClient implements ClientModInitializer {
     public void onInitializeClient() {
         loadConfig();
         loadItems();
+        toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.itemesp.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F8, "category.itemesp"));
         ClientTickEvents.END_CLIENT_TICK.register(ItemEspClient::handleKeys);
         WorldRenderEvents.LAST.register(ItemEspClient::render);
     }
@@ -133,6 +138,7 @@ public class ItemEspClient implements ClientModInitializer {
         showOutline = Boolean.parseBoolean(p.getProperty("showOutline", "true"));
         filterMode = clamp(parseInt(p.getProperty("filterMode"), 0), 0, 2);
         maxDistance = clamp(parseInt(p.getProperty("maxDistance"), 64), 16, 128);
+        boxAlpha = clamp(parseInt(p.getProperty("boxAlpha"), 18), 0, 100);
         for (int i = 0; i < COLOR_KEYS.length; i++) {
             colors[i] = parseHex(p.getProperty("color." + COLOR_KEYS[i]), COLOR_DEFAULT[i]);
         }
@@ -148,6 +154,7 @@ public class ItemEspClient implements ClientModInitializer {
         p.setProperty("showOutline", String.valueOf(showOutline));
         p.setProperty("filterMode", String.valueOf(filterMode));
         p.setProperty("maxDistance", String.valueOf(maxDistance));
+        p.setProperty("boxAlpha", String.valueOf(boxAlpha));
         for (int i = 0; i < COLOR_KEYS.length; i++) {
             p.setProperty("color." + COLOR_KEYS[i], String.format("%06X", colors[i] & 0xFFFFFF));
         }
@@ -218,13 +225,14 @@ public class ItemEspClient implements ClientModInitializer {
     // ---------------------------------------------------------------- TUSLAR
     private static void handleKeys(MinecraftClient client) {
         if (client.getWindow() == null) return;
+        while (toggleKey.wasPressed()) toggle(0, client);
         long w = client.getWindow().getHandle();
 
         boolean alt = InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_LEFT_ALT)
                 || InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_RIGHT_ALT);
         boolean can = alt && client.currentScreen == null;
 
-        boolean[] now = new boolean[9];
+        boolean[] now = new boolean[11];
         // Turkce klavyede * = GLFW_KEY_MINUS konumundaki tus; numpad * da calisir
         now[0] = can && (InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_MINUS)
                 || InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_KP_MULTIPLY));
@@ -236,6 +244,8 @@ public class ItemEspClient implements ClientModInitializer {
         now[6] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_UP);
         now[7] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_DOWN);
         now[8] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_R);
+        now[9] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_LEFT);
+        now[10] = can && InputUtil.isKeyPressed(w, GLFW.GLFW_KEY_RIGHT);
 
         for (int i = 0; i < now.length; i++) {
             if (now[i] && !keyDown[i]) toggle(i, client);
@@ -254,6 +264,8 @@ public class ItemEspClient implements ClientModInitializer {
             case 5 -> { showOutline = !showOutline; msg = "Cerceve: " + onOff(showOutline); }
             case 6 -> { maxDistance = clamp(maxDistance + 8, 16, 128); msg = "Menzil: " + maxDistance + " blok"; }
             case 7 -> { maxDistance = clamp(maxDistance - 8, 16, 128); msg = "Menzil: " + maxDistance + " blok"; }
+            case 9 -> { boxAlpha = clamp(boxAlpha - 5, 0, 100); msg = "Kutu yogunlugu: %" + boxAlpha; }
+            case 10 -> { boxAlpha = clamp(boxAlpha + 5, 0, 100); msg = "Kutu yogunlugu: %" + boxAlpha; }
             default -> {
                 loadConfig();
                 msg = "Ayarlar yuklendi: " + loadItems();
@@ -313,7 +325,8 @@ public class ItemEspClient implements ClientModInitializer {
 
             float[] c = important ? importantColor : colorFor(stack.getRarity());
             float half = important ? BOX_HALF * 1.6f : BOX_HALF;
-            float a = important ? ALPHA + 0.15f : ALPHA;
+            float fill = boxAlpha / 100f;
+            float a = important ? Math.min(1.0f, fill + 0.12f) : fill;
 
             boxes.add(new float[]{cx - half, cy - half, cz - half, cx + half, cy + half, cz + half,
                     c[0], c[1], c[2], a});
@@ -357,7 +370,7 @@ public class ItemEspClient implements ClientModInitializer {
                         float y1 = (float) (bp.getY() - cam.y) + 0.04f;
                         float z1 = (float) (bp.getZ() - cam.z) + 0.04f;
                         float x2 = x1 + 0.92f, y2 = y1 + 0.92f, z2 = z1 + 0.92f;
-                        boxes.add(new float[]{x1, y1, z1, x2, y2, z2, col[0], col[1], col[2], 0.28f});
+                        boxes.add(new float[]{x1, y1, z1, x2, y2, z2, col[0], col[1], col[2], boxAlpha / 100f});
                         if (showOutline) {
                             addOutline(lines, x1, y1, z1, x2, y2, z2, col[0], col[1], col[2], 1.0f);
                         }
